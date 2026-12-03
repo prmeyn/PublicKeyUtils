@@ -72,13 +72,17 @@ The two classes deliberately use different failure modes, and the tests lock thi
 | Situation | Behaviour |
 |---|---|
 | `key_ops` missing or lacks the needed op | falsy result — `Verify` → `false`, `Encrypt` → `[]` |
-| Wrong `kty`, unknown curve, unknown hash name, missing `x`/`y` | `false` + a `Console.WriteLine` diagnostic |
+| Wrong `kty`, unknown curve, unknown hash name, missing `x`/`y` | `false` (no logging) |
+| Malformed base64url, point not on curve, malformed signature | `Verify` → `false` (caught, never thrown) |
 | Unsupported `alg` on RSA | throws `NotSupportedException` |
 | `n`/`e` absent when reading `Modulus`/`Exponent` | throws `InvalidOperationException` |
+| `Encrypt` on a weak key: `kty` ≠ `"RSA"`, modulus outside 2048–16384 bits, exponent ≠ 65537 | throws `InvalidOperationException` |
 
 Turning a "return falsy" guard into a throw (or vice versa) will break tests. Recognised hash names are
-`SHA-1`/`SHA-256`/`SHA-384`/`SHA-512` and curves `P-256`/`P-384`/`P-521` — both are plain dictionary
-lookups inside `Verify`, so adding support means adding a dictionary entry.
+`SHA-256`/`SHA-384`/`SHA-512` (SHA-1 removed in 10.2.0) and curves `P-256`/`P-384`/`P-521` — both are plain dictionary
+lookups (static fields of `SignVerifyPublicKey`), so adding support means adding a dictionary entry.
+On Windows (CNG), importing a point that is not on the curve throws `PlatformNotSupportedException`, not
+`CryptographicException`; `Verify`'s catch filter includes it on purpose.
 
 ## Release process
 

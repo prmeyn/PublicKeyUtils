@@ -6,6 +6,21 @@ namespace PublicKeyUtils.CryptoKeys
 {
 	public sealed class SignVerifyPublicKey
 	{
+		// SHA-1 is deliberately absent: it is collision-broken and no current signer needs it.
+		private static readonly Dictionary<string, HashAlgorithmName> HashAlgorithmNames = new()
+		{
+			{ "SHA-256", HashAlgorithmName.SHA256 },
+			{ "SHA-384", HashAlgorithmName.SHA384 },
+			{ "SHA-512", HashAlgorithmName.SHA512 }
+		};
+
+		private static readonly Dictionary<string, ECCurve> NamedCurves = new()
+		{
+			{ "P-256", ECCurve.NamedCurves.nistP256 },
+			{ "P-384", ECCurve.NamedCurves.nistP384 },
+			{ "P-521", ECCurve.NamedCurves.nistP521 }
+		};
+
 		[JsonPropertyName("x")]
 		public string? X { get; set; }
 
@@ -24,76 +39,60 @@ namespace PublicKeyUtils.CryptoKeys
 		[JsonPropertyName("kty")]
 		public string? Kty { get; set; }
 
-
-
+		/// <summary>
+		/// Verifies an ECDSA signature over the UTF-8 bytes of <paramref name="message"/>.
+		/// Never throws on bad input: an unusable key, an unknown hash or curve, or a malformed
+		/// coordinate or signature all return <c>false</c>, the same as a signature that does not match.
+		/// </summary>
 		public bool Verify(string hashAlgorithm, string message, string signatureAsBase64)
 		{
 			if (KeyOps == null || !KeyOps.Contains("verify"))
 			{
-				Console.WriteLine("Key operation missing.");
 				return false;
 			}
 			if (Kty != "EC")
 			{
-				Console.WriteLine("Kty is not EC");
 				return false;
 			}
-			var hashAlgorithmNames = new Dictionary<string, HashAlgorithmName>
+			if (hashAlgorithm == null || !HashAlgorithmNames.TryGetValue(hashAlgorithm, out HashAlgorithmName hashAlgorithmName))
 			{
-				{ "SHA-1", HashAlgorithmName.SHA1 },
-				{ "SHA-256", HashAlgorithmName.SHA256 },
-				{ "SHA-384", HashAlgorithmName.SHA384 },
-				{ "SHA-512", HashAlgorithmName.SHA512 }
-			};
-			var namedCurves = new Dictionary<string, ECCurve>
-			{
-				{ "P-256", ECCurve.NamedCurves.nistP256 },
-				{ "P-384", ECCurve.NamedCurves.nistP384 },
-				{ "P-521", ECCurve.NamedCurves.nistP521 }
-			};
-
-
-			if (!hashAlgorithmNames.TryGetValue(hashAlgorithm, out HashAlgorithmName hashAlgorithmName))
-			{
-				Console.WriteLine($"Invalid hashAlgorithmName {hashAlgorithm}");
 				return false;
 			}
-			else
+			if (Crv == null || !NamedCurves.TryGetValue(Crv, out ECCurve eCCurve))
 			{
-				if (Crv == null || !namedCurves.TryGetValue(Crv, out ECCurve eCCurve))
-				{
-					Console.WriteLine($"Invalid NamedCurve {Crv}");
-					return false;
-				}
-				else
-				{
+				return false;
+			}
+			if (X == null || Y == null || message == null || signatureAsBase64 == null)
+			{
+				return false;
+			}
 
-					if (X == null || Y == null)
+			try
+			{
+				var signatureBytes = Convert.FromBase64String(signatureAsBase64);
+				// Convert Base64URL-encoded x and y values to standard Base64
+				var xBytes = Convert.FromBase64String(Base64UrlToBase64(X));
+				var yBytes = Convert.FromBase64String(Base64UrlToBase64(Y));
+
+				using var ecdsa = ECDsa.Create();
+				// Rejects coordinates of the wrong length and points that are not on the curve.
+				ecdsa.ImportParameters(new ECParameters
+				{
+					Curve = eCCurve,
+					Q = new ECPoint
 					{
-						Console.WriteLine("Missing x or y coordinate.");
-						return false;
+						X = xBytes,
+						Y = yBytes
 					}
+				});
 
-					var signatureBytes = Convert.FromBase64String(signatureAsBase64);
-					// Convert Base64URL-encoded x and y values to standard Base64
-					string xBase64 = Base64UrlToBase64(X);
-					string yBase64 = Base64UrlToBase64(Y);
-
-					using var ecdsa = ECDsa.Create();
-					ecdsa.ImportParameters(new ECParameters
-					{
-						Curve = eCCurve,
-						Q = new ECPoint
-						{
-							X = Convert.FromBase64String(xBase64),
-							Y = Convert.FromBase64String(yBase64)
-						}
-					});
-
-					var messageBytes = Encoding.UTF8.GetBytes(message);
-					return ecdsa.VerifyData(messageBytes, signatureBytes, hashAlgorithmName);
-
-				}
+				var messageBytes = Encoding.UTF8.GetBytes(message);
+				return ecdsa.VerifyData(messageBytes, signatureBytes, hashAlgorithmName);
+			}
+			// Windows (CNG) reports a point that is not on the curve as PlatformNotSupportedException.
+			catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException or PlatformNotSupportedException)
+			{
+				return false;
 			}
 		}
 

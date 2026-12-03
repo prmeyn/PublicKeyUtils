@@ -27,11 +27,13 @@ PublicKeyUtils is an open-source .NET class library designed to simplify working
   - Encrypt data using RSA public keys with support for various padding schemes (RSA-OAEP with SHA-1, SHA-256, SHA-384, SHA-512)
   - Decode and parse RSA public key components (modulus and exponent) from Base64URL-encoded strings
   - Key operation validation to ensure encryption is only performed when allowed
+  - Rejects weak keys: `kty` must be `"RSA"`, the modulus 2048–16384 bits, the exponent 65537
 
 - **ECC Public Key Operations**:
   - Verify digital signatures using ECC public keys
   - Support for named curves such as P-256, P-384, and P-521
-  - Hash algorithm support for SHA-1, SHA-256, SHA-384, and SHA-512
+  - Hash algorithm support for SHA-256, SHA-384, and SHA-512 (SHA-1 is rejected)
+  - Never throws on malformed input: bad keys, coordinates or signatures simply fail verification
 
 - **JSON Serialization**:
   - Public key properties are annotated with `System.Text.Json.Serialization` attributes for seamless JSON serialization and deserialization
@@ -74,6 +76,7 @@ using PublicKeyUtils.CryptoKeys;
 // Create an RSA public key for encryption
 var publicKey = new EncryptDecryptPublicKey
 {
+    Kty = "RSA",                 // Key type — must be "RSA"
     Algorithm = "RSA-OAEP-256",  // Use RSA-OAEP with SHA-256
     E = "AQAB",  // Public exponent (65537)
     N = "sXch9W6_K8oZn3PfJPZepKvXYTwc_nPIu9JrYfPRzM8zqVnD3edGldHTebAiN4MbcDkN5q1nbRV69BQ1_lwPt6b92_l6dcH0QJebQqovExY16Y7bQO02NGqjc8tkFPAeqC1cgI2VmojzG3FeAWqxtj5Ez5g0PYYJgxIoEXRopv9N2V-DME4mXwMxf3NVZ9d73Sm1Tb9p_U1OwQuWCh0p4kJHDsh44yBdM37KMLWSLM6pEr7jeWyzX0d1sKdfbORaVq0f1uzjZ_3iM_Oey7GMJKkPGYQlQjWbL2iyHv5PeAxJmZLykB0CZ0oUzOGlYfKJhL1x_j1D_zFckvj7o0K9GQ",  // Modulus (Base64URL)
@@ -120,7 +123,7 @@ bool isValid = publicKey.Verify("SHA-256", message, signature);
 Console.WriteLine($"Signature valid: {isValid}");
 ```
 
-**Hash algorithm names accepted by `Verify`:** `SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`.
+**Hash algorithm names accepted by `Verify`:** `SHA-256`, `SHA-384`, `SHA-512`. `SHA-1` is rejected.
 
 ### Loading Keys from JWK JSON
 
@@ -155,9 +158,11 @@ The two key types report problems differently, so check the right thing:
 | Situation | Result |
 |-----------|--------|
 | `key_ops` missing, or does not permit the operation | `Verify` returns `false`; `Encrypt` returns an empty array |
-| `kty` is not `"EC"`, unknown curve, unknown hash name, or missing `x`/`y` | `Verify` returns `false` |
+| `kty` is not `"EC"`, unknown curve, unknown hash name (including `SHA-1`), or missing `x`/`y` | `Verify` returns `false` |
+| Malformed base64url coordinates, a point not on the curve, or a malformed signature | `Verify` returns `false` |
 | `alg` is not a supported RSA-OAEP variant | `Encrypt` throws `NotSupportedException` |
 | `n` or `e` missing when reading `Modulus` / `Exponent` | throws `InvalidOperationException` |
+| `Encrypt` with `kty` not `"RSA"`, a modulus under 2048 or over 16384 bits, an exponent other than 65537, or `n`/`e` not valid base64url | throws `InvalidOperationException` |
 
 All properties are nullable, since a JWK may legitimately omit optional members.
 
@@ -180,7 +185,6 @@ All properties are nullable, since a JWK may legitimately omit optional members.
 
 ### Hash Algorithms
 Passed to `Verify` as the first argument, using these exact names:
-- `SHA-1` (legacy support)
 - `SHA-256` (recommended)
 - `SHA-384`
 - `SHA-512`

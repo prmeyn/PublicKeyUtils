@@ -13,6 +13,7 @@ PublicKeyUtils is an open-source .NET class library designed to simplify working
 - [Installation](#installation)
 - [Usage Examples](#usage-examples)
   - [RSA Encryption](#rsa-encryption)
+  - [Hybrid Encryption (any size)](#hybrid-encryption-any-size)
   - [ECC Signature Verification](#ecc-signature-verification)
   - [Loading Keys from JWK JSON](#loading-keys-from-jwk-json)
   - [Behaviour on Invalid Input](#behaviour-on-invalid-input)
@@ -28,6 +29,7 @@ PublicKeyUtils is an open-source .NET class library designed to simplify working
   - Decode and parse RSA public key components (modulus and exponent) from Base64URL-encoded strings
   - Key operation validation to ensure encryption is only performed when allowed
   - Rejects weak keys: `kty` must be `"RSA"`, the modulus 2048–16384 bits, the exponent 65537
+  - Hybrid encryption with no size limit: AES-256-GCM under a fresh key per message, the key wrapped with RSA-OAEP
 
 - **ECC Public Key Operations**:
   - Verify digital signatures using ECC public keys
@@ -96,6 +98,45 @@ Console.WriteLine($"Encrypted data: {Convert.ToBase64String(ciphertext)}");
 - `RSA-OAEP-384` - RSA-OAEP with SHA-384
 - `RSA-OAEP-512` - RSA-OAEP with SHA-512
 
+### Hybrid Encryption (any size)
+
+RSA-OAEP can only encrypt a few hundred bytes (190 for a 2048-bit key with SHA-256). `EncryptHybrid` has no
+limit: it encrypts the data with AES-256-GCM under a fresh random key and wraps that key with the RSA key.
+
+```csharp
+using System.Security.Cryptography;
+using PublicKeyUtils.CryptoKeys;
+
+byte[] envelope = publicKey.EncryptHybrid("A message of any length");
+
+// The receiver opens it with the RSA private key and the same OAEP padding:
+byte[] plaintext = HybridEnvelope.Open(rsaPrivateKey, RSAEncryptionPadding.OaepSHA256, envelope);
+```
+
+**Envelope format (version 1).** Lengths in bytes; the header is the AES-GCM associated data, so altering any
+byte makes decryption fail.
+
+| Field | Size | Content |
+|---|---|---|
+| version | 1 | `0x01` |
+| wrappedKeyLength | 2 | unsigned, big-endian (the RSA modulus size, e.g. 256) |
+| wrappedKey | wrappedKeyLength | RSA-OAEP of the 32-byte AES key, padding from the JWK's `alg` |
+| nonce | 12 | random AES-GCM IV |
+| ciphertext | plaintext length | AES-256-GCM |
+| tag | 16 | AES-GCM tag |
+
+A browser opens it with Web Crypto, without the AES key ever reaching JavaScript (the RSA private key needs the
+`unwrapKey` usage):
+
+```js
+const n = (env[1] << 8) | env[2];
+const header = env.subarray(0, 3 + n);
+const aesKey = await crypto.subtle.unwrapKey('raw', env.subarray(3, 3 + n), rsaPrivateKey,
+  { name: 'RSA-OAEP' }, { name: 'AES-GCM' }, false, ['decrypt']);
+const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: env.subarray(3 + n, 15 + n), additionalData: header },
+  aesKey, env.subarray(15 + n));
+```
+
 ### ECC Signature Verification
 
 Verify digital signatures using an ECC public key:
@@ -162,7 +203,8 @@ The two key types report problems differently, so check the right thing:
 | Malformed base64url coordinates, a point not on the curve, or a malformed signature | `Verify` returns `false` |
 | `alg` is not a supported RSA-OAEP variant | `Encrypt` throws `NotSupportedException` |
 | `n` or `e` missing when reading `Modulus` / `Exponent` | throws `InvalidOperationException` |
-| `Encrypt` with `kty` not `"RSA"`, a modulus under 2048 or over 16384 bits, an exponent other than 65537, or `n`/`e` not valid base64url | throws `InvalidOperationException` |
+| `Encrypt` or `EncryptHybrid` with `kty` not `"RSA"`, a modulus under 2048 or over 16384 bits, an exponent other than 65537, or `n`/`e` not valid base64url | throws `InvalidOperationException` |
+| `HybridEnvelope.Open` on a malformed, truncated, altered or other-version envelope, or with the wrong key or padding | throws `CryptographicException` |
 
 All properties are nullable, since a JWK may legitimately omit optional members.
 

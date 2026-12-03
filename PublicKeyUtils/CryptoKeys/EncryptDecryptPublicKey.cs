@@ -72,20 +72,56 @@ namespace PublicKeyUtils.CryptoKeys
 		{
 			if (IsEncryptionAllowed)
 			{
-				// Validate algorithm first (throws NotSupportedException if unsupported)
-				var padding = RSAEncryptionPadding;
-				var (modulus, exponent) = ValidatedKeyComponents();
+				using RSA rsa = CreateValidatedRsa(out var padding);
+				byte[] messageBytes = Encoding.UTF8.GetBytes(plainText);
+				return rsa.Encrypt(messageBytes, padding);
+			}
+			return [];
+		}
 
-				using RSA rsa = RSA.Create();
+		/// <summary>
+		/// Encrypts the UTF-8 bytes of <paramref name="plainText"/> as a <see cref="HybridEnvelope"/>:
+		/// AES-256-GCM under a fresh key, that key wrapped with this RSA key. No size limit.
+		/// Returns an empty array when <c>key_ops</c> does not permit encryption.
+		/// </summary>
+		/// <exception cref="NotSupportedException"><c>alg</c> is not a supported RSA-OAEP variant.</exception>
+		/// <exception cref="InvalidOperationException">The key is unusable, as for <see cref="Encrypt"/>.</exception>
+		public byte[] EncryptHybrid(string plainText) => EncryptHybrid(Encoding.UTF8.GetBytes(plainText));
+
+		/// <inheritdoc cref="EncryptHybrid(string)"/>
+		/// <param name="plaintext">The bytes to encrypt.</param>
+		public byte[] EncryptHybrid(byte[] plaintext)
+		{
+			ArgumentNullException.ThrowIfNull(plaintext);
+			if (IsEncryptionAllowed)
+			{
+				using RSA rsa = CreateValidatedRsa(out var padding);
+				return HybridEnvelope.Seal(rsa, padding, plaintext);
+			}
+			return [];
+		}
+
+		private RSA CreateValidatedRsa(out RSAEncryptionPadding padding)
+		{
+			// Validate algorithm first (throws NotSupportedException if unsupported)
+			padding = RSAEncryptionPadding;
+			var (modulus, exponent) = ValidatedKeyComponents();
+
+			RSA rsa = RSA.Create();
+			try
+			{
 				rsa.ImportParameters(new()
 				{
 					Modulus = modulus,
 					Exponent = exponent
 				});
-				byte[] messageBytes = Encoding.UTF8.GetBytes(plainText);
-				return rsa.Encrypt(messageBytes, padding);
+				return rsa;
 			}
-			return [];
+			catch
+			{
+				rsa.Dispose();
+				throw;
+			}
 		}
 
 		private (byte[] Modulus, byte[] Exponent) ValidatedKeyComponents()

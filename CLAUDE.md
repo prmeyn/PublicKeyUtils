@@ -47,7 +47,7 @@ The test project runs on **xUnit.net v3 under Microsoft Testing Platform, not VS
 
 ## Architecture
 
-`PublicKeyUtils/CryptoKeys/` holds two `sealed` classes that are **independent by design** — no shared
+`PublicKeyUtils/CryptoKeys/` holds two `sealed` key classes that are **independent by design** — no shared
 base class or helper, and each re-implements its own Base64URL→Base64 padding conversion
 (`ToBase64Standard` vs `Base64UrlToBase64`). Don't "unify" them without a reason; they diverge in what
 they validate.
@@ -56,6 +56,11 @@ they validate.
   and `Exponent` (decoded bytes), an `RSAEncryptionPadding` derived from `alg`, and `Encrypt(string)`.
 - `SignVerifyPublicKey` — ECDSA. JWK fields `crv`/`x`/`y`/`kty`/`key_ops`/`ext`. Exposes
   `Verify(hashAlgorithm, message, signatureAsBase64)`. Requires `Kty == "EC"`.
+- `HybridEnvelope` (static, since 10.3.0) — the hybrid format behind `EncryptDecryptPublicKey.EncryptHybrid`:
+  AES-256-GCM under a fresh key, the key RSA-OAEP-wrapped, header as associated data. `Seal` is internal;
+  `Open(privateKey, padding, envelope)` is public for non-browser receivers and tests. **The byte layout is a
+  wire format** (the SignedChannel browser client parses it): never change it in place; add a new version byte
+  and keep reading version 1. README documents the layout and the Web Crypto code that opens it.
 
 **The `[JsonPropertyName]` values are the public contract.** These types are deserialization targets for
 JWKs produced elsewhere (e.g. WebCrypto `exportKey`), so the short lowercase names (`n`, `e`, `alg`,
@@ -76,7 +81,8 @@ The two classes deliberately use different failure modes, and the tests lock thi
 | Malformed base64url, point not on curve, malformed signature | `Verify` → `false` (caught, never thrown) |
 | Unsupported `alg` on RSA | throws `NotSupportedException` |
 | `n`/`e` absent when reading `Modulus`/`Exponent` | throws `InvalidOperationException` |
-| `Encrypt` on a weak key: `kty` ≠ `"RSA"`, modulus outside 2048–16384 bits, exponent ≠ 65537 | throws `InvalidOperationException` |
+| `Encrypt`/`EncryptHybrid` on a weak key: `kty` ≠ `"RSA"`, modulus outside 2048–16384 bits, exponent ≠ 65537 | throws `InvalidOperationException` |
+| `HybridEnvelope.Open` on a bad envelope, wrong key or wrong padding | throws `CryptographicException` |
 
 Turning a "return falsy" guard into a throw (or vice versa) will break tests. Recognised hash names are
 `SHA-256`/`SHA-384`/`SHA-512` (SHA-1 removed in 10.2.0) and curves `P-256`/`P-384`/`P-521` — both are plain dictionary

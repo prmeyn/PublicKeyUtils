@@ -6,6 +6,12 @@ namespace PublicKeyUtils.CryptoKeys
 {
 	public sealed class EncryptDecryptPublicKey
 	{
+		/// <summary>Smallest RSA modulus <see cref="Encrypt"/> accepts, in bits.</summary>
+		public const int MinimumModulusSizeInBits = 2048;
+
+		/// <summary>Largest RSA modulus <see cref="Encrypt"/> accepts, in bits. Caps the cost of a hostile key.</summary>
+		public const int MaximumModulusSizeInBits = 16384;
+
 		[JsonPropertyName("alg")]
 		public string? Algorithm { get; set; }
 
@@ -52,24 +58,83 @@ namespace PublicKeyUtils.CryptoKeys
 
 		public bool IsEncryptionAllowed => KeyOps?.Contains("encrypt") == true;
 
+		/// <summary>
+		/// Encrypts the UTF-8 bytes of <paramref name="plainText"/> with RSA-OAEP.
+		/// Returns an empty array when <c>key_ops</c> does not permit encryption.
+		/// </summary>
+		/// <exception cref="NotSupportedException"><c>alg</c> is not a supported RSA-OAEP variant.</exception>
+		/// <exception cref="InvalidOperationException">
+		/// The key is unusable: <c>kty</c> is not <c>"RSA"</c>, <c>n</c> or <c>e</c> is missing, the modulus is
+		/// outside <see cref="MinimumModulusSizeInBits"/>..<see cref="MaximumModulusSizeInBits"/>, or the
+		/// exponent is not 65537.
+		/// </exception>
 		public byte[] Encrypt(string plainText)
 		{
 			if (IsEncryptionAllowed)
 			{
 				// Validate algorithm first (throws NotSupportedException if unsupported)
 				var padding = RSAEncryptionPadding;
-				
+				var (modulus, exponent) = ValidatedKeyComponents();
+
 				using RSA rsa = RSA.Create();
-				// Extract key components
 				rsa.ImportParameters(new()
 				{
-					Modulus = Modulus,
-					Exponent = Exponent
+					Modulus = modulus,
+					Exponent = exponent
 				});
 				byte[] messageBytes = Encoding.UTF8.GetBytes(plainText);
 				return rsa.Encrypt(messageBytes, padding);
 			}
 			return [];
+		}
+
+		private (byte[] Modulus, byte[] Exponent) ValidatedKeyComponents()
+		{
+			if (Kty != "RSA")
+			{
+				throw new InvalidOperationException("The 'kty' value must be \"RSA\".");
+			}
+
+			byte[] modulus;
+			byte[] exponent;
+			try
+			{
+				modulus = Modulus;
+				exponent = Exponent;
+			}
+			catch (FormatException ex)
+			{
+				throw new InvalidOperationException("The 'n' or 'e' value is not valid base64url.", ex);
+			}
+
+			// RSAParameters wants the minimal big-endian form, so leading zero bytes are dropped.
+			modulus = modulus.AsSpan().TrimStart((byte)0).ToArray();
+			int modulusBits = BitLength(modulus);
+			if (modulusBits < MinimumModulusSizeInBits || modulusBits > MaximumModulusSizeInBits)
+			{
+				throw new InvalidOperationException(
+					$"The RSA modulus is {modulusBits} bits; it must be between {MinimumModulusSizeInBits} and {MaximumModulusSizeInBits}.");
+			}
+
+			// 65537 = 0x01 0x00 0x01. Leading zero bytes are tolerated.
+			var significantExponent = exponent.AsSpan().TrimStart((byte)0);
+			if (!significantExponent.SequenceEqual(new byte[] { 0x01, 0x00, 0x01 }))
+			{
+				throw new InvalidOperationException("The RSA public exponent must be 65537.");
+			}
+
+			return (modulus, significantExponent.ToArray());
+		}
+
+		private static int BitLength(byte[] bigEndianUnsigned)
+		{
+			var significant = bigEndianUnsigned.AsSpan().TrimStart((byte)0);
+			if (significant.IsEmpty)
+			{
+				return 0;
+			}
+			int leadingZeroBits = System.Numerics.BitOperations.LeadingZeroCount((uint)significant[0]) - 24;
+			return significant.Length * 8 - leadingZeroBits;
 		}
 	}
 }
